@@ -7,6 +7,9 @@ add_executable(updater_tests
   test_hdiff.cpp
   test_apply.cpp
   test_e2e.cpp
+  test_sign.cpp
+  test_download.cpp
+  test_client.cpp
 )
 target_include_directories(updater_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/lib)
 target_link_libraries(updater_tests PRIVATE updater::updater GTest::gtest_main)

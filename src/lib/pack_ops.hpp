@@ -27,4 +27,16 @@ Status apply_package(const std::filesystem::path& base_dir,
                      const std::filesystem::path& patch_dir,
                      const std::filesystem::path& package_dir);
 
+struct PublishSpec {
+  std::filesystem::path cdn_root;
+  std::string channel;
+  std::string platform;
+  std::filesystem::path manifest_path;
+  std::filesystem::path files_from;
+  std::filesystem::path patch_package;  // optional
+  std::filesystem::path key_path;
+};
+
+Status publish_cdn(const PublishSpec& spec);
+
 }  // namespace updater

@@ -1,5 +1,6 @@
 #include "hash.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <vector>
 
@@ -25,28 +26,41 @@ Blake3 finish(blake3_hasher* hasher) {
 
 }  // namespace
 
-std::string to_hex(const Blake3& hash) {
-  std::string s(hash.size() * 2, '\0');
-  for (std::size_t i = 0; i < hash.size(); ++i) {
-    s[i * 2] = hex_digit(hash[i] >> 4);
-    s[i * 2 + 1] = hex_digit(hash[i] & 0x0f);
+std::string to_hex(const std::uint8_t* data, std::size_t n) {
+  std::string s(n * 2, '\0');
+  for (std::size_t i = 0; i < n; ++i) {
+    s[i * 2] = hex_digit(data[i] >> 4);
+    s[i * 2 + 1] = hex_digit(data[i] & 0x0f);
   }
   return s;
 }
 
-Result<Blake3> from_hex(std::string_view hex) {
-  if (hex.size() != 64) {
-    return Result<Blake3>::Err("blake3 hex must be 64 characters");
+std::string to_hex(const Blake3& hash) { return to_hex(hash.data(), hash.size()); }
+
+Result<std::vector<std::uint8_t>> from_hex_bytes(std::string_view hex) {
+  if (hex.size() % 2 != 0) {
+    return Result<std::vector<std::uint8_t>>::Err("hex length must be even");
   }
-  Blake3 out{};
-  for (std::size_t i = 0; i < 32; ++i) {
+  std::vector<std::uint8_t> out(hex.size() / 2);
+  for (std::size_t i = 0; i < out.size(); ++i) {
     int hi = hex_value(hex[i * 2]);
     int lo = hex_value(hex[i * 2 + 1]);
     if (hi < 0 || lo < 0) {
-      return Result<Blake3>::Err("blake3 hex has non-hex characters");
+      return Result<std::vector<std::uint8_t>>::Err("non-hex characters");
     }
     out[i] = static_cast<std::uint8_t>((hi << 4) | lo);
   }
+  return Result<std::vector<std::uint8_t>>::Ok(std::move(out));
+}
+
+Result<Blake3> from_hex(std::string_view hex) {
+  auto bytes = from_hex_bytes(hex);
+  if (!bytes) return Result<Blake3>::Err(bytes.error);
+  if (bytes->size() != 32) {
+    return Result<Blake3>::Err("blake3 hex must be 64 characters");
+  }
+  Blake3 out{};
+  std::copy(bytes->begin(), bytes->end(), out.begin());
   return Result<Blake3>::Ok(out);
 }
 

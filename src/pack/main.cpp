@@ -5,7 +5,9 @@
 #include <CLI/CLI.hpp>
 
 #include "inventory.hpp"
+#include "io.hpp"
 #include "pack_ops.hpp"
+#include "sign.hpp"
 
 int main(int argc, char** argv) {
   CLI::App app{"Unreal content pack/diff tool"};
@@ -22,6 +24,28 @@ int main(int argc, char** argv) {
   inventory_cmd->add_option("--version", version, "Content version");
   inventory_cmd->add_option("--platform", platform, "Win64 / Linux / Mac / Android / IOS");
   inventory_cmd->add_option("--channel", channel, "Channel name");
+  std::string inventory_key;
+  inventory_cmd->add_option("--key", inventory_key, "Ed25519 seed key to sign the manifest");
+
+  auto* keygen_cmd = app.add_subcommand("keygen", "Write a new Ed25519 seed key");
+  std::string key_out;
+  keygen_cmd->add_option("-o,--output", key_out, "Seed key path")->required();
+
+  auto* publish_cmd = app.add_subcommand("publish", "Publish a signed static CDN tree");
+  std::string cdn_root;
+  std::string pub_channel = "live";
+  std::string pub_platform;
+  std::string pub_manifest;
+  std::string pub_files;
+  std::string pub_patch;
+  std::string pub_key;
+  publish_cmd->add_option("--cdn-root", cdn_root)->required();
+  publish_cmd->add_option("--channel", pub_channel);
+  publish_cmd->add_option("--platform", pub_platform)->required();
+  publish_cmd->add_option("--manifest", pub_manifest)->required();
+  publish_cmd->add_option("--files-from", pub_files)->required();
+  publish_cmd->add_option("--patch-src", pub_patch, "Optional local patch package");
+  publish_cmd->add_option("--key", pub_key)->required();
 
   auto* diff_cmd = app.add_subcommand("diff", "Build a local patch package between two content trees");
   std::string old_dir;
@@ -65,8 +89,54 @@ int main(int argc, char** argv) {
       std::cerr << "failed to write " << out_path << "\n";
       return 1;
     }
+    if (!inventory_key.empty()) {
+      auto kp = updater::load_keypair(inventory_key);
+      if (!kp) {
+        std::cerr << kp.error << "\n";
+        return 1;
+      }
+      auto signed_json = updater::sign_json(json, *kp);
+      if (!signed_json) {
+        std::cerr << signed_json.error << "\n";
+        return 1;
+      }
+      json = *signed_json;
+    }
     out << json;
     std::cerr << "wrote " << inv->files.size() << " files to " << out_path << "\n";
+    return 0;
+  }
+
+  if (keygen_cmd->parsed()) {
+    auto kp = updater::generate_keypair();
+    if (!kp) {
+      std::cerr << kp.error << "\n";
+      return 1;
+    }
+    auto st = updater::save_seed(key_out, *kp);
+    if (!st) {
+      std::cerr << st.error << "\n";
+      return 1;
+    }
+    std::cout << updater::public_key_hex(*kp) << "\n";
+    return 0;
+  }
+
+  if (publish_cmd->parsed()) {
+    updater::PublishSpec spec;
+    spec.cdn_root = cdn_root;
+    spec.channel = pub_channel;
+    spec.platform = pub_platform;
+    spec.manifest_path = pub_manifest;
+    spec.files_from = pub_files;
+    spec.patch_package = pub_patch;
+    spec.key_path = pub_key;
+    auto st = updater::publish_cdn(spec);
+    if (!st) {
+      std::cerr << st.error << "\n";
+      return 1;
+    }
+    std::cerr << "published " << spec.channel << "/" << spec.platform << "\n";
     return 0;
   }
 

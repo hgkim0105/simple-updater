@@ -78,4 +78,48 @@ PatchPlan plan_patch(const Inventory& old_inv, const Manifest& newer) {
   return plan;
 }
 
+std::uint64_t estimate_patch_bytes(const PatchPlan& plan) {
+  std::uint64_t n = 0;
+  for (const auto& op : plan.ops) {
+    if (op.type == OpType::Keep || op.type == OpType::Delete) {
+      continue;
+    }
+    if (op.type == OpType::Hdiff) {
+      n += op.delta_size;
+    } else {
+      n += op.new_size;
+    }
+  }
+  return n;
+}
+
+std::uint64_t estimate_full_changed_bytes(const PatchPlan& plan) {
+  std::uint64_t n = 0;
+  for (const auto& op : plan.ops) {
+    if (op.type == OpType::Keep || op.type == OpType::Delete) {
+      continue;
+    }
+    n += op.new_size;
+  }
+  return n;
+}
+
+bool should_use_patch(const PatchPlan& plan) {
+  auto full = estimate_full_changed_bytes(plan);
+  if (full == 0) {
+    return true;
+  }
+  return static_cast<double>(estimate_patch_bytes(plan)) <= kChainVsFullRatio * static_cast<double>(full);
+}
+
+void convert_hdiff_to_replace(PatchPlan& plan) {
+  for (auto& op : plan.ops) {
+    if (op.type == OpType::Hdiff) {
+      op.type = OpType::Replace;
+      op.delta_rel.clear();
+      op.delta_size = 0;
+    }
+  }
+}
+
 }  // namespace updater

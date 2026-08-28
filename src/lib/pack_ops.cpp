@@ -9,40 +9,22 @@
 #include "content_roots.hpp"
 #include "hdiff.hpp"
 #include "inventory.hpp"
+#include "io.hpp"
 #include "manifest.hpp"
 #include "patch_format.hpp"
 #include "planner.hpp"
+#include "sign.hpp"
 
 namespace updater {
-namespace {
-
-Result<std::string> slurp(const std::filesystem::path& path) {
-  std::ifstream in(path);
-  if (!in) {
-    return Result<std::string>::Err("failed to read " + path.string());
-  }
-  return Result<std::string>::Ok(std::string((std::istreambuf_iterator<char>(in)),
-                                             std::istreambuf_iterator<char>()));
-}
-
-Status write_text(const std::filesystem::path& path, std::string_view text) {
-  std::filesystem::create_directories(path.parent_path());
-  std::ofstream out(path);
-  if (!out) return Status::Err("failed to write " + path.string());
-  out << text;
-  return Status::Ok();
-}
-
-}  // namespace
 
 Result<DiffOutput> write_diff_package(const std::filesystem::path& old_dir,
                                       const std::filesystem::path& new_dir,
                                       const std::filesystem::path& old_manifest_path,
                                       const std::filesystem::path& new_manifest_path,
                                       const std::filesystem::path& out_dir) {
-  auto old_text = slurp(old_manifest_path);
+  auto old_text = slurp_text(old_manifest_path);
   if (!old_text) return Result<DiffOutput>::Err(old_text.error);
-  auto new_text = slurp(new_manifest_path);
+  auto new_text = slurp_text(new_manifest_path);
   if (!new_text) return Result<DiffOutput>::Err(new_text.error);
   auto old_m = manifest_from_json(*old_text);
   if (!old_m) return Result<DiffOutput>::Err(old_m.error);
@@ -80,6 +62,8 @@ Result<DiffOutput> write_diff_package(const std::filesystem::path& old_dir,
                   static_cast<std::streamsize>(d->delta.size()));
         if (!out) return Result<DiffOutput>::Err("failed to write " + dest.string());
         delta_rel[op.path] = rel;
+        op.delta_rel = rel;
+        op.delta_size = d->delta.size();
         ++summary.hdiff_count;
       }
     }
@@ -100,7 +84,7 @@ Result<DiffOutput> write_diff_package(const std::filesystem::path& old_dir,
 }
 
 Status verify_tree(const std::filesystem::path& dir, const std::filesystem::path& manifest_path) {
-  auto text = slurp(manifest_path);
+  auto text = slurp_text(manifest_path);
   if (!text) return Status::Err(text.error);
   auto m = manifest_from_json(*text);
   if (!m) return Status::Err(m.error);
@@ -123,7 +107,7 @@ Status verify_tree(const std::filesystem::path& dir, const std::filesystem::path
 Status verify_effective(const std::filesystem::path& base_dir,
                         const std::filesystem::path& patch_dir,
                         const std::filesystem::path& manifest_path) {
-  auto text = slurp(manifest_path);
+  auto text = slurp_text(manifest_path);
   if (!text) return Status::Err(text.error);
   auto m = manifest_from_json(*text);
   if (!m) return Status::Err(m.error);
@@ -147,34 +131,82 @@ Status verify_effective(const std::filesystem::path& base_dir,
 Status apply_package(const std::filesystem::path& base_dir,
                      const std::filesystem::path& patch_dir,
                      const std::filesystem::path& package_dir) {
-  auto text = slurp(package_dir / "patch.json");
+  auto text = slurp_text(package_dir / "patch.json");
   if (!text) return Status::Err(text.error);
   auto plan = patch_plan_from_json(*text);
   if (!plan) return Status::Err(plan.error);
 
-  nlohmann::json j;
-  try {
-    j = nlohmann::json::parse(*text);
-  } catch (const nlohmann::json::exception& ex) {
-    return Status::Err(ex.what());
-  }
-
   ApplyAssets assets;
-  for (const auto& item : j["ops"]) {
-    auto path = item.value("path", "");
-    auto type = item.value("op", "");
-    if (type == "hdiff") {
-      assets.deltas[path] = package_dir / item.value("delta", "");
+  for (const auto& op : plan->ops) {
+    if (op.type == OpType::Hdiff) {
+      assets.deltas[op.path] = package_dir / op.delta_rel;
     }
-    if (type == "replace" || type == "add") {
-      auto hex = item.contains("new_blake3") ? item.value("new_blake3", "") : item.value("blake3", "");
-      assets.full_files[path] = package_dir / "files" / hex;
+    if (op.type == OpType::Replace || op.type == OpType::Add) {
+      assets.full_files[op.path] = package_dir / "files" / to_hex(op.new_blake3);
     }
   }
 
   ContentRoots roots(base_dir, patch_dir);
   auto r = apply_plan(roots, *plan, assets);
   if (!r) return Status::Err(r.error);
+  return Status::Ok();
+}
+
+Status publish_cdn(const PublishSpec& spec) {
+  auto kp = load_keypair(spec.key_path);
+  if (!kp) return Status::Err(kp.error);
+  auto man_text = slurp_text(spec.manifest_path);
+  if (!man_text) return Status::Err(man_text.error);
+  auto man = manifest_from_json(*man_text);
+  if (!man) return Status::Err(man.error);
+
+  auto root = spec.cdn_root / spec.channel / spec.platform;
+  auto signed_man = sign_json(*man_text, *kp);
+  if (!signed_man) return Status::Err(signed_man.error);
+  auto st = write_text(root / "versions" / man->version / "manifest.json", *signed_man);
+  if (!st) return st;
+
+  std::error_code ec;
+  for (const auto& f : man->files) {
+    auto src = spec.files_from / f.path;
+    auto dest = root / cas_rel(to_hex(f.blake3));
+    std::filesystem::create_directories(dest.parent_path(), ec);
+    std::filesystem::copy_file(src, dest, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+      return Status::Err("publish copy failed: " + src.string() + " -> " + dest.string());
+    }
+  }
+
+  nlohmann::json latest = {
+      {"channel", spec.channel},
+      {"platform", spec.platform},
+      {"version", man->version},
+      {"min_updater", "0.1.0"},
+      {"manifest", "versions/" + man->version + "/manifest.json"},
+  };
+  auto signed_latest = sign_json(latest.dump(), *kp);
+  if (!signed_latest) return Status::Err(signed_latest.error);
+  st = write_text(root / "latest.json", *signed_latest);
+  if (!st) return st;
+
+  if (!spec.patch_package.empty()) {
+    auto ptext = slurp_text(spec.patch_package / "patch.json");
+    if (!ptext) return Status::Err(ptext.error);
+    auto plan = patch_plan_from_json(*ptext);
+    if (!plan) return Status::Err(plan.error);
+    auto dest_patch = root / "patches" / (plan->from + "__" + plan->to);
+    auto signed_patch = sign_json(*ptext, *kp);
+    if (!signed_patch) return Status::Err(signed_patch.error);
+    st = write_text(dest_patch / "patch.json", *signed_patch);
+    if (!st) return st;
+    if (std::filesystem::exists(spec.patch_package / "deltas")) {
+      std::filesystem::copy(spec.patch_package / "deltas", dest_patch / "deltas",
+                            std::filesystem::copy_options::overwrite_existing |
+                                std::filesystem::copy_options::recursive,
+                            ec);
+      if (ec) return Status::Err("copy deltas failed: " + ec.message());
+    }
+  }
   return Status::Ok();
 }
 

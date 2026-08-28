@@ -109,6 +109,24 @@ TEST(Planner, LargeHdiff) {
   EXPECT_EQ(op->type, updater::OpType::Hdiff);
 }
 
+TEST(Planner, ChainVsFullRatio) {
+  updater::PatchPlan cheap;
+  updater::PatchOp h;
+  h.type = updater::OpType::Hdiff;
+  h.new_size = 1000;
+  h.delta_size = 100;
+  cheap.ops.push_back(h);
+  EXPECT_TRUE(updater::should_use_patch(cheap));
+
+  updater::PatchPlan expensive;
+  updater::PatchOp r;
+  r.type = updater::OpType::Hdiff;
+  r.new_size = 1000;
+  r.delta_size = 900;
+  expensive.ops.push_back(r);
+  EXPECT_FALSE(updater::should_use_patch(expensive));
+}
+
 TEST(ContentRoots, OverlayWins) {
   TempDir base;
   TempDir overlay;

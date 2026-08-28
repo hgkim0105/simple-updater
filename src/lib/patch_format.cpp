@@ -34,13 +34,17 @@ std::string patch_plan_to_json(const PatchPlan& plan,
       j["size"] = op.new_size;
     }
     if (op.type == OpType::Hdiff) {
+      auto rel = op.delta_rel;
       auto it = delta_relpaths.find(op.path);
       if (it != delta_relpaths.end()) {
-        j["delta"] = it->second;
+        rel = it->second;
+      }
+      if (!rel.empty()) {
+        j["delta"] = rel;
       }
       j["new_blake3"] = to_hex(op.new_blake3);
       j["new_size"] = op.new_size;
-      j["delta_size"] = 0;
+      j["delta_size"] = op.delta_size;
     }
     ops.push_back(std::move(j));
   }
@@ -94,6 +98,8 @@ Result<PatchPlan> patch_plan_from_json(std::string_view json_text) {
     op.old_size = item.value("old_size", static_cast<std::uint64_t>(0));
     op.new_size = item.contains("new_size") ? item.value("new_size", static_cast<std::uint64_t>(0))
                                             : item.value("size", static_cast<std::uint64_t>(0));
+    op.delta_size = item.value("delta_size", static_cast<std::uint64_t>(0));
+    op.delta_rel = item.value("delta", "");
     plan.ops.push_back(std::move(op));
   }
   return Result<PatchPlan>::Ok(std::move(plan));

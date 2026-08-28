@@ -3,7 +3,7 @@
 Binary diff updater for Unreal Engine game **content** (pak / IoStore / shaders).
 The game process starts, `libupdater` applies patches into a writable overlay, then the game mounts those files. Runtime binaries (exe/dll/apk/ipa) are not patched.
 
-Offline pack/apply (Phases 1–4) is implemented. CDN/HTTP, signing, and the in-game C API are next.
+Offline pack/apply, signed static CDN publish, HTTP resume, and the in-game C API are implemented.
 
 ## Build
 
@@ -33,5 +33,17 @@ ctest --test-dir build --output-on-failure
   --manifest v2.json --base-dir /path/to/v1
 ```
 
+```bash
+./build/updater-pack keygen -o seed.key          # prints the public key
+./build/updater-pack publish --cdn-root ./cdn --channel live --platform Win64 \
+  --manifest v2.json --files-from /path/to/v2 --patch-src dist/patches/1.0.0__1.1.0 \
+  --key seed.key
+
+./build/updater-host --base-dir /path/to/v1 --patch-dir Saved/Paks \
+  --cdn http://127.0.0.1:8000/live/Win64 --public-key <hex> --platform Win64
+```
+
 `inventory` ignores `*.exe`, `Binaries/`, `Saved/Logs/`, and other runtime/noise paths.
 The base tree is never modified; new/changed files land in `--patch-dir`.
+
+See `docs/PROTOCOL.md`, `docs/UE_PACKAGING.md`, and `docs/UE_INTEGRATION.md`.
